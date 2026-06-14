@@ -16,6 +16,8 @@ let isFirebaseActive = false;
 let currentUser = null; // { name: string, isGuest: boolean }
 let fixture = [];
 let participants = [];
+let usersState = {}; // { [username]: { name: string, approved: boolean } }
+let currentSelections = {}; // Temporales para el formulario activo
 
 // Inicialización de Firebase con fallback a LocalStorage
 try {
@@ -23,21 +25,38 @@ try {
     firebase.initializeApp(firebaseConfig);
     db = firebase.database();
     isFirebaseActive = true;
-    console.log("Firebase Realtime Database conectado exitosamente.");
+    console.log("Firebase conectado.");
   } else {
-    console.log("Firebase no configurado o CDN ausente. Usando almacenamiento local (LocalStorage).");
+    console.log("Usando LocalStorage para persistencia de datos (Firebase inactivo).");
   }
 } catch (e) {
-  console.warn("Error inicializando Firebase, usando fallback LocalStorage:", e);
+  console.warn("Fallo Firebase, usando LocalStorage:", e);
 }
 
 // AL CARGAR EL DOCUMENTO
 document.addEventListener("DOMContentLoaded", () => {
+  console.log("DOM Cargado. Inicializando...");
   inicializarDatos();
   iniciarScrollytelling();
   iniciarCountdown();
   comprobarSesion();
   abrirTop5Bienvenida();
+
+  // Registro del botón de administrador en el DOM
+  const btnAdmin = document.getElementById("btn-admin");
+  if (btnAdmin) {
+    btnAdmin.addEventListener("click", () => {
+      console.log("Click en Admin.");
+      const pass = prompt("Ingrese la contraseña de Administrador:");
+      if (pass === "admin2026") {
+        openAdminModal();
+      } else if (pass !== null) {
+        showToast("Contraseña incorrecta.");
+      }
+    });
+  } else {
+    console.error("No se encontró el botón admin (#btn-admin).");
+  }
 });
 
 // ==========================================
@@ -47,23 +66,23 @@ function iniciarScrollytelling() {
   const video = document.getElementById('hero-video');
   if (!video) return;
 
-  // Forzar pausa para que el scroll controle la reproducción
+  // Pausar reproducción automática
   video.pause();
 
   let targetTime = 0;
   let currentTime = 0;
-  const lerpFactor = 0.1; // Suavidad de la transición
+  const lerpFactor = 0.1;
 
   window.addEventListener('scroll', () => {
     const scrollY = window.scrollY;
-    const scrollHeight = window.innerHeight * 1.5; // Distancia de scroll para recorrer el video
+    const scrollHeight = window.innerHeight * 1.5;
     const percent = Math.min(Math.max(scrollY / scrollHeight, 0), 1);
 
     if (video.duration) {
       targetTime = percent * video.duration;
     }
 
-    // Optimización: ocultar el video cuando ya no es visible
+    // Optimización: Ocultar video mediante opacidad al scroll superior
     if (scrollY > window.innerHeight * 1.2) {
       video.style.opacity = '0';
       video.style.pointerEvents = 'none';
@@ -72,26 +91,18 @@ function iniciarScrollytelling() {
     }
   });
 
-  // Loop de renderizado para interpolación suave
   function renderFrame() {
     if (video.duration) {
-      // Lerp formula
       currentTime += (targetTime - currentTime) * lerpFactor;
-      
-      // Evitar actualizaciones microscópicas innecesarias
       if (Math.abs(currentTime - targetTime) > 0.005) {
         try {
-          // Asegurar rango válido
           video.currentTime = Math.min(Math.max(currentTime, 0), video.duration - 0.05);
-        } catch (e) {
-          // Ignorar errores temporales de carga de buffer
-        }
+        } catch (e) {}
       }
     }
     requestAnimationFrame(renderFrame);
   }
 
-  // Escuchar metadatos cargados
   video.addEventListener('loadedmetadata', () => {
     if (video.duration) {
       targetTime = (window.scrollY / (window.innerHeight * 1.5)) * video.duration;
@@ -104,162 +115,78 @@ function iniciarScrollytelling() {
 }
 
 // ==========================================
-// CONTROL DE DATOS Y BASE DE DATOS
+// CONTROL DE DATOS (SEEDERS & PERSISTENCE)
 // ==========================================
-
-// Inicializar base de datos con semillas (seeders) si está vacía
 function inicializarDatos() {
   // Cargar Fixture
-  const localFixture = localStorage.getItem("fixture");
+  const localFixture = localStorage.getItem("fixture_v2");
   if (localFixture) {
     fixture = JSON.parse(localFixture);
   } else {
-    // Semilla inicial del fixture (partidos.js)
     fixture = PARTIDOS_DATA;
-    // Poner algunos marcadores iniciales por defecto para mostrar datos
-    fixture[0].golesLocal = 2; // México 2 - 1 Italia
-    fixture[0].golesVisitante = 1;
-    fixture[1].golesLocal = 1; // EE.UU. 1 - 1 Colombia
-    fixture[1].golesVisitante = 1;
-    fixture[2].golesLocal = 0; // Canadá 0 - 2 Chile
-    fixture[2].golesVisitante = 2;
-    localStorage.setItem("fixture", JSON.stringify(fixture));
+    // Poner algunos marcadores iniciales ficticios para dar dinamismo
+    fixture[0].resultadoReal = "L";  // México vs Sudáfrica -> Ganó Local
+    fixture[1].resultadoReal = "E";  // Corea del Sur vs Chequia -> Empate
+    localStorage.setItem("fixture_v2", JSON.stringify(fixture));
   }
 
   // Cargar Participantes
-  const localParticipants = localStorage.getItem("participants");
+  const localParticipants = localStorage.getItem("participants_v2");
   if (localParticipants) {
     participants = JSON.parse(localParticipants);
   } else {
-    // Participantes iniciales con predicciones preestablecidas para dar vida al ranking
     participants = ["Colona", "Guillermo", "Jefferson", "Sofía", "Mateo"];
-    localStorage.setItem("participants", JSON.stringify(participants));
-
-    // Sembrar predicciones ficticias para los usuarios iniciales
+    localStorage.setItem("participants_v2", JSON.stringify(participants));
     sembrarPrediccionesFicticias();
   }
 
-  // Renderizar vistas iniciales
+  // Cargar Estados de Aprobación
+  const localUsersState = localStorage.getItem("users_state_v2");
+  if (localUsersState) {
+    usersState = JSON.parse(localUsersState);
+  } else {
+    // Sembrar estados aprobados para los usuarios semilla
+    usersState = {
+      "Colona": { name: "Colona", approved: true },
+      "Guillermo": { name: "Guillermo", approved: true },
+      "Jefferson": { name: "Jefferson", approved: true },
+      "Sofía": { name: "Sofía", approved: true },
+      "Mateo": { name: "Mateo", approved: true }
+    };
+    localStorage.setItem("users_state_v2", JSON.stringify(usersState));
+  }
+
+  // Recálculo del pozo y posiciones
   recalcularRankingYPuntos();
   renderPartidosHoy();
   renderGroups();
 }
 
-// Guarda predicciones por defecto para los participantes semilla
 function sembrarPrediccionesFicticias() {
-  const prediccionesDemo = {
-    "Colona": {
-      1: { local: 2, visitante: 1 }, // Acierto (México gana) -> +1
-      2: { local: 1, visitante: 1 }, // Acierto (Empate) -> +1
-      3: { local: 1, visitante: 3 }, // Acierto (Chile gana) -> +1
-      4: { local: 2, visitante: 0 },
-      5: { local: 1, visitante: 0 },
-      6: { local: 3, visitante: 1 },
-      7: { local: 2, visitante: 2 },
-      8: { local: 1, visitante: 0 },
-      9: { local: 2, visitante: 1 },
-      10: { local: 2, visitante: 0 },
-      11: { local: 1, visitante: 0 },
-      12: { local: 3, visitante: 1 }
-    },
-    "Guillermo": {
-      1: { local: 1, visitante: 0 }, // Acierto (México gana) -> +1
-      2: { local: 2, visitante: 0 }, // Falla -> 0
-      3: { local: 0, visitante: 1 }, // Acierto (Chile gana) -> +1
-      4: { local: 1, visitante: 1 },
-      5: { local: 2, visitante: 1 },
-      6: { local: 2, visitante: 0 },
-      7: { local: 1, visitante: 3 },
-      8: { local: 0, visitante: 2 },
-      9: { local: 1, visitante: 1 },
-      10: { local: 1, visitante: 1 },
-      11: { local: 0, visitante: 2 },
-      12: { local: 2, visitante: 0 }
-    },
-    "Jefferson": {
-      1: { local: 0, visitante: 2 }, // Falla -> 0
-      2: { local: 2, visitante: 2 }, // Acierto (Empate) -> +1
-      3: { local: 1, visitante: 1 }, // Falla -> 0
-      4: { local: 0, visitante: 3 },
-      5: { local: 3, visitante: 0 },
-      6: { local: 1, visitante: 1 },
-      7: { local: 0, visitante: 2 },
-      8: { local: 2, visitante: 1 },
-      9: { local: 0, visitante: 2 },
-      10: { local: 0, visitante: 1 },
-      11: { local: 1, visitante: 1 },
-      12: { local: 1, visitante: 2 }
-    },
-    "Sofía": {
-      1: { local: 1, visitante: 1 }, // Falla -> 0
-      2: { local: 1, visitante: 1 }, // Acierto (Empate) -> +1
-      3: { local: 0, visitante: 2 }, // Acierto (Chile gana) -> +1
-      4: { local: 2, visitante: 1 },
-      5: { local: 2, visitante: 0 },
-      6: { local: 2, visitante: 1 },
-      7: { local: 1, visitante: 1 },
-      8: { local: 3, visitante: 1 },
-      9: { local: 1, visitante: 0 },
-      10: { local: 2, visitante: 1 },
-      11: { local: 1, visitante: 2 },
-      12: { local: 2, visitante: 1 }
-    },
-    "Mateo": {
-      1: { local: 3, visitante: 0 }, // Acierto (México gana) -> +1
-      2: { local: 0, visitante: 2 }, // Falla -> 0
-      3: { local: 2, visitante: 2 }, // Falla -> 0
-      4: { local: 1, visitante: 2 },
-      5: { local: 1, visitante: 1 },
-      6: { local: 0, visitante: 2 },
-      7: { local: 0, visitante: 0 },
-      8: { local: 1, visitante: 1 },
-      9: { local: 1, visitante: 2 },
-      10: { local: 3, visitante: 0 },
-      11: { local: 2, visitante: 1 },
-      12: { local: 0, visitante: 0 }
-    }
-  };
-
-  for (let user in prediccionesDemo) {
-    localStorage.setItem(`predictions_${user}`, JSON.stringify(prediccionesDemo[user]));
-  }
+  const outcomes = ['L', 'E', 'V'];
+  participants.forEach(user => {
+    const userPreds = {};
+    fixture.forEach(match => {
+      // Predicciones pseudo-aleatorias deterministas basadas en el ID y el nombre
+      const idx = (match.id + user.length) % 3;
+      userPreds[match.id] = outcomes[idx];
+    });
+    localStorage.setItem(`predictions_v2_${user}`, JSON.stringify(userPreds));
+  });
 }
 
 // ==========================================
 // CÁLCULO DEL SISTEMA DE PUNTOS & RANKING
 // ==========================================
-
-// Algoritmo: 1 punto por acierto de resultado (1, X, 2), 0 puntos si falla.
 function calcularPuntosUsuario(userPredictions) {
   let puntos = 0;
   let aciertos = 0;
-  let partidosJugadosConResultado = 0;
 
   fixture.forEach(match => {
-    // Si el partido ya tiene resultado oficial registrado por el admin
-    if (match.golesLocal !== null && match.golesVisitante !== null) {
-      partidosJugadosConResultado++;
-
+    if (match.resultadoReal !== null) {
       const pred = userPredictions[match.id];
-      // Validar que el usuario haya hecho una predicción válida
-      if (pred && pred.local !== undefined && pred.visitante !== undefined && pred.local !== null && pred.visitante !== null && pred.local !== "" && pred.visitante !== "") {
-        const glReal = parseInt(match.golesLocal);
-        const gvReal = parseInt(match.golesVisitante);
-        const glPred = parseInt(pred.local);
-        const gvPred = parseInt(pred.visitante);
-
-        // Determinar resultado real (L: Gana Local, V: Gana Visitante, E: Empate)
-        let resultadoReal = "E";
-        if (glReal > gvReal) resultadoReal = "L";
-        else if (glReal < gvReal) resultadoReal = "V";
-
-        // Determinar predicción del usuario
-        let resultadoPred = "E";
-        if (glPred > gvPred) resultadoPred = "L";
-        else if (glPred < gvPred) resultadoPred = "V";
-
-        // Comparar
-        if (resultadoReal === resultadoPred) {
+      if (pred && (pred === 'L' || pred === 'E' || pred === 'V')) {
+        if (pred === match.resultadoReal) {
           puntos += 1;
           aciertos += 1;
         }
@@ -267,47 +194,54 @@ function calcularPuntosUsuario(userPredictions) {
     }
   });
 
+  // El total de partidos disputados con resultados reales registrados por el administrador
+  const partidosJugadosConResultado = fixture.filter(m => m.resultadoReal !== null).length;
   const exito = partidosJugadosConResultado > 0 ? Math.round((aciertos / partidosJugadosConResultado) * 100) : 0;
 
   return { puntos, aciertos, exito };
 }
 
-// Recalcular la tabla de posiciones del Ranking
 function recalcularRankingYPuntos() {
   const rankingList = [];
+  let approvedCount = 0;
+
+  // Contar aprobados para el pozo
+  for (let key in usersState) {
+    if (usersState[key] && usersState[key].approved) {
+      approvedCount++;
+    }
+  }
 
   participants.forEach(name => {
-    const predictions = JSON.parse(localStorage.getItem(`predictions_${name}`)) || {};
-    const res = calcularPuntosUsuario(predictions);
-    rankingList.push({
-      name: name,
-      aciertos: res.aciertos,
-      exito: res.exito,
-      puntos: res.puntos
-    });
+    const isApproved = usersState[name] && usersState[name].approved;
+    // Solo los usuarios aprobados por el administrador entran en el ranking público
+    if (isApproved) {
+      const predictions = JSON.parse(localStorage.getItem(`predictions_v2_${name}`)) || {};
+      const res = calcularPuntosUsuario(predictions);
+      rankingList.push({
+        name: name,
+        aciertos: res.aciertos,
+        exito: res.exito,
+        puntos: res.puntos
+      });
+    }
   });
 
   // Ordenar: 1. Puntos (Desc), 2. % Éxito (Desc), 3. Nombre (Asc)
   rankingList.sort((a, b) => {
-    if (b.puntos !== a.puntos) {
-      return b.puntos - a.puntos;
-    }
-    if (b.exito !== a.exito) {
-      return b.exito - a.exito;
-    }
+    if (b.puntos !== a.puntos) return b.puntos - a.puntos;
+    if (b.exito !== a.exito) return b.exito - a.exito;
     return a.name.localeCompare(b.name);
   });
 
-  // Guardar en Storage el ranking procesado
-  localStorage.setItem("ranking", JSON.stringify(rankingList));
+  localStorage.setItem("ranking_v2", JSON.stringify(rankingList));
 
-  // Renderizar tablas
+  // Renderizar
   renderRankingTable(rankingList);
   renderRankingPopupTable(rankingList);
-  updatePrizePool(rankingList);
+  updatePrizePool(approvedCount);
 }
 
-// Renderizar tabla principal
 function renderRankingTable(rankingList) {
   const tbody = document.getElementById("ranking-body");
   if (!tbody) return;
@@ -315,8 +249,7 @@ function renderRankingTable(rankingList) {
 
   rankingList.forEach((user, index) => {
     const tr = document.createElement("tr");
-    
-    // Resaltar al usuario logueado en la tabla
+
     if (currentUser && currentUser.name === user.name) {
       tr.style.background = "rgba(212,175,55,0.08)";
       tr.style.borderLeft = "3px solid var(--gold)";
@@ -328,7 +261,7 @@ function renderRankingTable(rankingList) {
     tr.innerHTML = `
       <td><strong>${posicionText}</strong></td>
       <td><strong>${user.name}</strong> ${currentUser && currentUser.name === user.name ? "(Tú)" : ""}</td>
-      <td style="text-align:center;">${user.aciertos}</td>
+      <td style="text-align:center;">${user.aciertos}/${fixture.length}</td>
       <td style="text-align:center;">${user.exito}%</td>
       <td style="text-align:center;color:var(--gold-light);font-weight:700;">${user.puntos} PTS</td>
     `;
@@ -336,7 +269,6 @@ function renderRankingTable(rankingList) {
   });
 }
 
-// Renderizar tabla del Popup inicial (Top 5)
 function renderRankingPopupTable(rankingList) {
   const tbody = document.getElementById("ranking-popup-body");
   if (!tbody) return;
@@ -351,53 +283,47 @@ function renderRankingPopupTable(rankingList) {
     tr.innerHTML = `
       <td style="text-align:center;"><strong>${posicionText}</strong></td>
       <td><strong>${user.name}</strong></td>
-      <td style="text-align:center;">${user.aciertos}</td>
+      <td style="text-align:center;">${user.aciertos}/${fixture.length}</td>
       <td style="text-align:center;color:var(--gold-light);font-weight:700;">${user.puntos} PTS</td>
     `;
     tbody.appendChild(tr);
   });
 }
 
-// Actualizar el pozo acumulado basado en cantidad de participantes
-function updatePrizePool(rankingList) {
-  const basePool = 300.00;
-  const costPerUser = 20.00;
-  const totalVal = basePool + (rankingList.length * costPerUser);
+function updatePrizePool(approvedCount) {
+  // Pozo = $20 por participante aprobado
+  const totalVal = approvedCount * 20.00;
 
   const pozoValorEl = document.getElementById("pozo-valor");
   if (pozoValorEl) pozoValorEl.innerText = totalVal.toFixed(2);
 
   const pozo1lugarEl = document.getElementById("pozo-1lugar");
-  if (pozo1lugarEl) pozo1lugarEl.innerText = "$ " + (totalVal * 0.70).toFixed(2);
-
-  const pozo2lugarEl = document.getElementById("pozo-2lugar");
-  if (pozo2lugarEl) pozo2lugarEl.innerText = "$ " + (totalVal * 0.20).toFixed(2);
-
-  const pozo3lugarEl = document.getElementById("pozo-3lugar");
-  if (pozo3lugarEl) pozo3lugarEl.innerText = "$ " + (totalVal * 0.10).toFixed(2);
+  if (pozo1lugarEl) pozo1lugarEl.innerText = "$ " + totalVal.toFixed(2);
 }
 
 // ==========================================
-// RENDERIZADO DE VISTAS (HOY & GRUPOS)
+// RENDERIZADO DE PARTIDOS DESTACADOS & GRUPOS
 // ==========================================
-
 function renderPartidosHoy() {
   const container = document.getElementById('partidos-hoy-container');
   if (!container) return;
   container.innerHTML = '';
-  
-  // Mostrar partidos 3, 4, 9 (Canadá-Chile, Argentina-Croacia, Australia-Turquía)
-  const todaysMatches = fixture.filter(m => m.id === 3 || m.id === 4 || m.id === 9);
-  
-  todaysMatches.forEach(match => {
+
+  // Mostrar partidos 1 (México-Sudáfrica), 2 (Corea-Chequia), 20 (Australia-Turquía)
+  const featuredMatches = fixture.filter(m => m.id === 1 || m.id === 2 || m.id === 20);
+
+  featuredMatches.forEach(match => {
     const card = document.createElement('div');
     card.className = 'partido-hoy-card';
-    
-    const isPlayed = match.golesLocal !== null && match.golesVisitante !== null;
-    const markerHtml = isPlayed 
-      ? `<span class="partido-marcador-real">${match.golesLocal} - ${match.golesVisitante}</span>`
-      : `<span class="partido-vs-badge">VS</span>`;
-      
+
+    let markerHtml = `<span class="partido-vs-badge">VS</span>`;
+    if (match.resultadoReal !== null) {
+      let resultText = "Empate";
+      if (match.resultadoReal === 'L') resultText = `Gana ${match.local.name}`;
+      else if (match.resultadoReal === 'V') resultText = `Gana ${match.visitante.name}`;
+      markerHtml = `<span class="partido-marcador-real">${resultText}</span>`;
+    }
+
     card.innerHTML = `
       <div class="partido-team-col">
         <img src="https://flagcdn.com/48x36/${match.local.code}.png" alt="${match.local.name}">
@@ -420,38 +346,32 @@ function renderGroups() {
   // Resetear estadísticas para el recálculo
   for (let grp in GROUPS_DATA) {
     GROUPS_DATA[grp].forEach(team => {
-      team.pj = 0; team.pg = 0; team.pe = 0; team.pp = 0;
-      team.gf = 0; team.gc = 0; team.pts = 0;
+      team.pj = 0; team.pg = 0; team.pe = 0; team.pp = 0; team.pts = 0;
     });
   }
 
-  // Recalcular estadísticas del grupo basado en fixture
+  // Recalcular estadísticas del grupo basado en resultadoReal (L, E, V)
   fixture.forEach(match => {
-    if (match.golesLocal !== null && match.golesVisitante !== null) {
-      const gl = parseInt(match.golesLocal);
-      const gv = parseInt(match.golesVisitante);
+    if (match.resultadoReal !== null) {
+      const outcome = match.resultadoReal;
       const group = match.grupo;
-      
+
       const teamL = GROUPS_DATA[group].find(t => t.name === match.local.name);
       const teamV = GROUPS_DATA[group].find(t => t.name === match.visitante.name);
-      
+
       if (teamL && teamV) {
         teamL.pj += 1;
         teamV.pj += 1;
-        teamL.gf += gl;
-        teamL.gc += gv;
-        teamV.gf += gv;
-        teamV.gc += gl;
-        
-        if (gl > gv) {
+
+        if (outcome === 'L') {
           teamL.pg += 1;
           teamL.pts += 3;
           teamV.pp += 1;
-        } else if (gl < gv) {
+        } else if (outcome === 'V') {
           teamV.pg += 1;
           teamV.pts += 3;
           teamL.pp += 1;
-        } else {
+        } else if (outcome === 'E') {
           teamL.pe += 1;
           teamL.pts += 1;
           teamV.pe += 1;
@@ -461,25 +381,23 @@ function renderGroups() {
     }
   });
 
-  // Ordenar grupos por puntos y diferencia de goles
+  // Ordenar grupos por puntos y luego victorias
   for (let grp in GROUPS_DATA) {
     GROUPS_DATA[grp].sort((a, b) => {
       if (b.pts !== a.pts) return b.pts - a.pts;
-      const diffA = a.gf - a.gc;
-      const diffB = b.gf - b.gc;
-      if (diffB !== diffA) return diffB - diffA;
-      return b.gf - a.gf;
+      if (b.pg !== a.pg) return b.pg - a.pg;
+      return a.name.localeCompare(b.name);
     });
   }
 
   const container = document.getElementById('grupos-grid');
   if (!container) return;
   container.innerHTML = '';
-  
+
   for (let grp in GROUPS_DATA) {
     const card = document.createElement('div');
     card.className = 'grupo-card';
-    
+
     let html = `
       <div class="grupo-header">GRUPO ${grp}</div>
       <table class="grupo-table">
@@ -487,16 +405,14 @@ function renderGroups() {
           <tr>
             <th>Equipo</th>
             <th>PJ</th>
-            <th>GD</th>
+            <th>G-E-P</th>
             <th>PTS</th>
           </tr>
         </thead>
         <tbody>
     `;
-    
+
     GROUPS_DATA[grp].forEach(team => {
-      const diff = team.gf - team.gc;
-      const diffStr = diff > 0 ? `+${diff}` : diff;
       html += `
         <tr>
           <td>
@@ -504,12 +420,12 @@ function renderGroups() {
             <span>${team.name}</span>
           </td>
           <td>${team.pj}</td>
-          <td>${diffStr}</td>
+          <td>${team.pg}-${team.pe}-${team.pp}</td>
           <td><strong>${team.pts}</strong></td>
         </tr>
       `;
     });
-    
+
     html += `
         </tbody>
       </table>
@@ -520,11 +436,10 @@ function renderGroups() {
 }
 
 // ==========================================
-// FLUJO DE LOGIN (USUARIO / INVITADO)
+// FLUJO DE LOGIN / REGISTRO
 // ==========================================
-
 function comprobarSesion() {
-  const sesion = localStorage.getItem("sesion_usuario");
+  const sesion = localStorage.getItem("sesion_usuario_v2");
   if (sesion) {
     currentUser = JSON.parse(sesion);
     renderPredicciones();
@@ -541,8 +456,8 @@ function renderLoginForm() {
   container.innerHTML = `
     <div class="pronostico-login-card fade-up">
       <h3 style="font-family: 'Bebas Neue', sans-serif; font-size: 2rem; margin-bottom: 0.5rem; color: var(--gold-light); letter-spacing: 1px;">INGRESA A LA POLLA</h3>
-      <p style="font-size: 0.95rem; color: var(--gray); margin-bottom: 1.5rem;">Ingresa tu nombre o alias para registrar tus marcadores y participar en la tabla de ranking.</p>
-      <input type="text" id="login-username" class="login-input" placeholder="Nombre de Participante" maxlength="15">
+      <p style="font-size: 0.95rem; color: var(--gray); margin-bottom: 1.5rem;">Ingresa tu nombre para registrar tus predicciones. (Límite: 50 caracteres)</p>
+      <input type="text" id="login-username" class="login-input" placeholder="Nombre completo" maxlength="50">
       <div class="login-actions">
         <button class="btn-login-submit" onclick="loginUsuario()">📋 Guardar y Registrarse</button>
         <button class="btn-login-guest" onclick="loginInvitado()">👀 Entrar como Invitado (Solo Lectura)</button>
@@ -567,49 +482,55 @@ function loginUsuario() {
   }
 
   currentUser = { name: username, isGuest: false };
-  localStorage.setItem("sesion_usuario", JSON.stringify(currentUser));
+  localStorage.setItem("sesion_usuario_v2", JSON.stringify(currentUser));
 
-  // Registrar en lista global de participantes si es nuevo
+  // Registrar en lista global de participantes
   if (!participants.includes(username)) {
     participants.push(username);
-    localStorage.setItem("participants", JSON.stringify(participants));
+    localStorage.setItem("participants_v2", JSON.stringify(participants));
   }
 
-  showToast(`¡Bienvenido, ${username}!`);
+  // Registrar estado de aprobación inicial como false (debe ser aprobado por admin)
+  if (!usersState[username]) {
+    usersState[username] = { name: username, approved: false };
+    localStorage.setItem("users_state_v2", JSON.stringify(usersState));
+  }
+
+  showToast(`¡Registrado con éxito, ${username}! Tu usuario está pendiente de aprobación.`);
   recalcularRankingYPuntos();
   renderPredicciones();
 }
 
 function loginInvitado() {
   currentUser = { name: "Invitado", isGuest: true };
-  localStorage.setItem("sesion_usuario", JSON.stringify(currentUser));
-  
+  localStorage.setItem("sesion_usuario_v2", JSON.stringify(currentUser));
   showToast("Has ingresado en Modo Invitado (Solo Lectura).");
   renderPredicciones();
 }
 
 function logoutUsuario() {
-  localStorage.removeItem("sesion_usuario");
+  localStorage.removeItem("sesion_usuario_v2");
   currentUser = null;
+  currentSelections = {};
   comprobarSesion();
   recalcularRankingYPuntos();
   showToast("Sesión cerrada.");
 }
 
 // ==========================================
-// RENDERIZADO Y ENVÍO DE PRONÓSTICOS
+// RENDERIZADO Y ENVÍO DE PRONÓSTICOS (TOGGLES DORADOS)
 // ==========================================
-
 function renderPredicciones() {
   const container = document.getElementById("pronostico-content");
   if (!container) return;
 
-  // Cargar predicciones guardadas del usuario actual
-  const userPreds = JSON.parse(localStorage.getItem(`predictions_${currentUser.name}`)) || {};
+  // Cargar predicciones del usuario
+  const savedPreds = JSON.parse(localStorage.getItem(`predictions_v2_${currentUser.name}`)) || {};
+  currentSelections = { ...savedPreds };
 
   let html = "";
 
-  // Cabecera con banner de estado de la sesión
+  // Banner informativo del usuario
   if (currentUser.isGuest) {
     html += `
       <div class="guest-notif-bar fade-up">
@@ -618,20 +539,32 @@ function renderPredicciones() {
       </div>
     `;
   } else {
+    const isApproved = usersState[currentUser.name] && usersState[currentUser.name].approved;
+    const approvalStatusText = isApproved 
+      ? `<span class="badge-approved">Aprobado</span>` 
+      : `<span class="badge-pending">Pendiente de Aprobación de Pago</span>`;
+
     html += `
-      <div class="guest-notif-bar fade-up" style="background: rgba(46, 204, 113, 0.08); border-color: rgba(46, 204, 113, 0.2); color: var(--green);">
-        <span>👋 ¡Hola, <strong>${currentUser.name}</strong>! Ingresa tus marcadores y guarda para sumar puntos.</span>
-        <button class="btn-salir-guest" style="border-color: rgba(46, 204, 113, 0.3); color: var(--green);" onclick="logoutUsuario()">Cerrar Sesión</button>
+      <div class="guest-notif-bar fade-up" style="background: rgba(255, 255, 255, 0.02); border-color: rgba(255, 255, 255, 0.05); color: var(--white); flex-direction:column; gap:0.5rem; align-items:flex-start;">
+        <div style="display:flex; justify-content:space-between; width:100%; align-items:center;">
+          <span>👋 ¡Hola, <strong>${currentUser.name}</strong>!</span>
+          <button class="btn-salir-guest" onclick="logoutUsuario()">Cerrar Sesión</button>
+        </div>
+        <div style="display:flex; align-items:center; gap:0.5rem; font-size:0.85rem; margin-top:0.2rem;">
+          <span>Estado:</span> ${approvalStatusText}
+        </div>
       </div>
     `;
   }
 
-  // Lista de partidos para predecir
+  // Lista de los 72 partidos
   fixture.forEach(match => {
-    const isSaved = userPreds[match.id] !== undefined;
-    const gLocal = isSaved ? userPreds[match.id].local : "";
-    const gVisitante = isSaved ? userPreds[match.id].visitante : "";
+    const selectedOutcome = currentSelections[match.id] || null;
     const isDisabled = currentUser.isGuest ? "disabled" : "";
+
+    const localSelected = selectedOutcome === 'L' ? 'selected' : '';
+    const drawSelected = selectedOutcome === 'E' ? 'selected' : '';
+    const visitanteSelected = selectedOutcome === 'V' ? 'selected' : '';
 
     html += `
       <div class="match-card fade-up">
@@ -641,35 +574,42 @@ function renderPredicciones() {
           <span>${match.estadio}</span>
         </div>
         <div class="match-main-row">
-          
-          <div class="match-team team-local">
-            <span class="match-team-name">${match.local.name}</span>
-            <img src="https://flagcdn.com/32x24/${match.local.code}.png" alt="${match.local.name}">
+          <div class="match-teams-display">
+            <div class="match-team team-local">
+              <span class="match-team-name">${match.local.name}</span>
+              <img src="https://flagcdn.com/32x24/${match.local.code}.png" alt="${match.local.name}">
+            </div>
+            <span class="match-vs-divider">VS</span>
+            <div class="match-team team-visitante">
+              <img src="https://flagcdn.com/32x24/${match.visitante.code}.png" alt="${match.visitante.name}">
+              <span class="match-team-name">${match.visitante.name}</span>
+            </div>
           </div>
 
-          <div class="match-prediction-inputs">
-            <input type="number" min="0" max="15" 
-                   class="score-input" 
-                   data-match-id="${match.id}" 
-                   data-team="local"
-                   value="${gLocal}" 
-                   placeholder="-"
-                   ${isDisabled}>
-            <span class="score-divider">-</span>
-            <input type="number" min="0" max="15" 
-                   class="score-input" 
-                   data-match-id="${match.id}" 
-                   data-team="visitante"
-                   value="${gVisitante}" 
-                   placeholder="-"
-                   ${isDisabled}>
+          <!-- Botones de predicción de 3 opciones -->
+          <div class="prediction-options">
+            <button class="prediction-btn ${localSelected}" 
+                    data-match-id="${match.id}" 
+                    data-outcome="L"
+                    onclick="selectPrediction(${match.id}, 'L')"
+                    ${isDisabled}>
+              Gana Local
+            </button>
+            <button class="prediction-btn ${drawSelected}" 
+                    data-match-id="${match.id}" 
+                    data-outcome="E"
+                    onclick="selectPrediction(${match.id}, 'E')"
+                    ${isDisabled}>
+              Empate
+            </button>
+            <button class="prediction-btn ${visitanteSelected}" 
+                    data-match-id="${match.id}" 
+                    data-outcome="V"
+                    onclick="selectPrediction(${match.id}, 'V')"
+                    ${isDisabled}>
+              Gana Visitante
+            </button>
           </div>
-
-          <div class="match-team team-visitante">
-            <img src="https://flagcdn.com/32x24/${match.visitante.code}.png" alt="${match.visitante.name}">
-            <span class="match-team-name">${match.visitante.name}</span>
-          </div>
-
         </div>
       </div>
     `;
@@ -688,45 +628,51 @@ function renderPredicciones() {
   container.innerHTML = html;
 }
 
+function selectPrediction(matchId, outcome) {
+  if (currentUser.isGuest) return;
+
+  // Registrar selección
+  currentSelections[matchId] = outcome;
+
+  // Actualizar UI
+  const buttons = document.querySelectorAll(`[data-match-id="${matchId}"].prediction-btn`);
+  buttons.forEach(btn => {
+    const btnOutcome = btn.getAttribute("data-outcome");
+    if (btnOutcome === outcome) {
+      btn.classList.add("selected");
+    } else {
+      btn.classList.remove("selected");
+    }
+  });
+}
+
 function guardarPredicciones() {
   if (currentUser.isGuest) return;
 
-  const inputs = document.querySelectorAll("#pronostico-content .score-input");
-  const userPreds = {};
+  // Validar que se hayan completado los 72 partidos
   let allFilled = true;
-
-  // Agrupar inputs
-  inputs.forEach(input => {
-    const matchId = input.getAttribute("data-match-id");
-    const team = input.getAttribute("data-team");
-    const value = input.value.trim();
-
-    if (value === "") {
+  fixture.forEach(match => {
+    const pred = currentSelections[match.id];
+    if (!pred || (pred !== 'L' && pred !== 'E' && pred !== 'V')) {
       allFilled = false;
     }
-
-    if (!userPreds[matchId]) {
-      userPreds[matchId] = { local: null, visitante: null };
-    }
-
-    userPreds[matchId][team] = value !== "" ? parseInt(value) : "";
   });
 
   if (!allFilled) {
-    showToast("Por favor, ingresa los goles para todos los partidos.");
+    showToast("Por favor, selecciona el resultado para todos los partidos de la lista (72).");
     return;
   }
 
-  // Guardar en almacenamiento
-  localStorage.setItem(`predictions_${currentUser.name}`, JSON.stringify(userPreds));
+  // Guardar predicciones en almacenamiento local
+  localStorage.setItem(`predictions_v2_${currentUser.name}`, JSON.stringify(currentSelections));
 
-  // Actualizar Firebase si está activo
+  // Actualizar base de datos de Firebase si está conectada
   if (isFirebaseActive) {
-    db.ref(`predictions/${currentUser.name}`).set(userPreds);
-    db.ref(`participants`).set(participants);
+    db.ref(`predictions_v2/${currentUser.name}`).set(currentSelections);
+    db.ref(`participants_v2`).set(participants);
+    db.ref(`users_state_v2`).set(usersState);
   }
 
-  // Recalcular y mostrar
   recalcularRankingYPuntos();
 
   // Abrir Modal de Éxito
@@ -738,53 +684,119 @@ function guardarPredicciones() {
 }
 
 // ==========================================
-// MÓDULO ADMINISTRADOR
+// MÓDULO ADMINISTRADOR (PAGOS Y RESULTADOS)
 // ==========================================
-
-// Iniciar sesión admin
-const btnAdmin = document.getElementById("btn-admin");
-if (btnAdmin) {
-  btnAdmin.addEventListener("click", () => {
-    const pass = prompt("Ingrese la contraseña de Administrador:");
-    if (pass === "admin2026") {
-      openAdminModal();
-    } else if (pass !== null) {
-      showToast("Contraseña incorrecta.");
-    }
-  });
-}
-
 function openAdminModal() {
   const modal = document.getElementById("admin-modal");
-  if (!modal) return;
-
-  renderAdminMatchesTable();
+  if (!modal) {
+    console.error("ADMIN: modal elemento 'admin-modal' no encontrado.");
+    return;
+  }
+  console.log("ADMIN: Abriendo modal de control.");
+  switchAdminTab('users');
+  modal.classList.add("active");
   modal.style.display = "flex";
 }
 
 function closeAdminModal() {
   const modal = document.getElementById("admin-modal");
-  if (modal) modal.style.display = "none";
+  if (modal) {
+    modal.classList.remove("active");
+    modal.style.display = "none";
+  }
 }
 
+function switchAdminTab(tabName) {
+  const tabUsers = document.getElementById("admin-tab-users");
+  const tabMatches = document.getElementById("admin-tab-matches");
+  const secUsers = document.getElementById("admin-users-section");
+  const secMatches = document.getElementById("admin-matches-section");
+
+  if (tabName === 'users') {
+    tabUsers.classList.add('active');
+    tabMatches.classList.remove('active');
+    secUsers.style.display = 'block';
+    secMatches.style.display = 'none';
+    renderAdminUsersTable();
+  } else if (tabName === 'matches') {
+    tabUsers.classList.remove('active');
+    tabMatches.classList.add('active');
+    secUsers.style.display = 'none';
+    secMatches.style.display = 'block';
+    renderAdminMatchesTable();
+  }
+}
+
+// RENDER TAB 1: Aprobación de Usuarios
+function renderAdminUsersTable() {
+  const tbody = document.getElementById("admin-users-body");
+  if (!tbody) return;
+  tbody.innerHTML = "";
+
+  participants.forEach(user => {
+    const isApproved = usersState[user] && usersState[user].approved;
+    const statusText = isApproved ? "Aprobado" : "Pendiente";
+    const statusClass = isApproved ? "badge-approved" : "badge-pending";
+    const btnText = isApproved ? "Quitar Aprobación" : "Aprobar (Pagó)";
+    const btnClass = isApproved ? "btn-approve-toggle active" : "btn-approve-toggle";
+
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><strong>${user}</strong></td>
+      <td style="text-align:center;"><span class="${statusClass}">${statusText}</span></td>
+      <td style="text-align:center;">
+        <button class="${btnClass}" onclick="toggleUserApproval('${user}')">${btnText}</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function toggleUserApproval(username) {
+  if (!usersState[username]) {
+    usersState[username] = { name: username, approved: false };
+  }
+  
+  // Cambiar estado
+  usersState[username].approved = !usersState[username].approved;
+  
+  // Guardar
+  localStorage.setItem("users_state_v2", JSON.stringify(usersState));
+  
+  if (isFirebaseActive) {
+    db.ref("users_state_v2").set(usersState);
+  }
+
+  showToast(`Estado de ${username} actualizado.`);
+  renderAdminUsersTable();
+  recalcularRankingYPuntos();
+}
+
+// RENDER TAB 2: Resultados Oficiales
 function renderAdminMatchesTable() {
   const tbody = document.getElementById("admin-matches-body");
   if (!tbody) return;
   tbody.innerHTML = "";
 
-  fixture.forEach(match => {
-    const gl = match.golesLocal !== null ? match.golesLocal : "";
-    const gv = match.golesVisitante !== null ? match.golesVisitante : "";
-    const isPlayed = match.golesLocal !== null && match.golesVisitante !== null;
-    const statusText = isPlayed ? "🟢 Jugado" : "🟡 Pendiente";
+  const filterGroup = document.getElementById("admin-filter-group").value;
+
+  // Filtrar fixture según el selector
+  const matchesToRender = filterGroup === "ALL" 
+    ? fixture 
+    : fixture.filter(m => m.grupo === filterGroup);
+
+  matchesToRender.forEach(match => {
+    const isL = match.resultadoReal === 'L' ? 'selected' : '';
+    const isE = match.resultadoReal === 'E' ? 'selected' : '';
+    const isV = match.resultadoReal === 'V' ? 'selected' : '';
 
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td>
-        <div style="display:flex; align-items:center; gap:0.5rem; font-family:'Barlow Condensed',sans-serif; font-size:1.05rem;">
+        <div style="display:flex; align-items:center; gap:0.5rem; font-family:'Barlow Condensed',sans-serif; font-size:1rem; font-weight:600;">
           <img src="https://flagcdn.com/24x18/${match.local.code}.png" style="border-radius:2px;">
           <span>${match.local.name}</span>
-          <span style="color:var(--gold); font-weight:700;">vs</span>
+          <span style="color:var(--gold);">vs</span>
           <span>${match.visitante.name}</span>
           <img src="https://flagcdn.com/24x18/${match.visitante.code}.png" style="border-radius:2px;">
         </div>
@@ -792,87 +804,56 @@ function renderAdminMatchesTable() {
       </td>
       <td style="text-align:center; font-family:'Barlow Condensed',sans-serif; font-size:1.1rem; font-weight:600;">Grupo ${match.grupo}</td>
       <td style="text-align:center;">
-        <div style="display:inline-flex; align-items:center; gap:0.3rem;">
-          <input type="number" min="0" max="15" 
-                 class="score-input admin-score-input" 
-                 style="width:38px; height:32px; font-size:1.1rem; border-radius:4px;"
-                 data-match-id="${match.id}" 
-                 data-team="local"
-                 value="${gl}" 
-                 placeholder="-">
-          <span style="color:var(--gold);font-weight:bold;">-</span>
-          <input type="number" min="0" max="15" 
-                 class="score-input admin-score-input" 
-                 style="width:38px; height:32px; font-size:1.1rem; border-radius:4px;"
-                 data-match-id="${match.id}" 
-                 data-team="visitante"
-                 value="${gv}" 
-                 placeholder="-">
+        <div style="display:flex; gap:0.3rem; justify-content:center;">
+          <button class="admin-outcome-btn ${isL}" onclick="setAdminOutcome(${match.id}, 'L')">L</button>
+          <button class="admin-outcome-btn ${isE}" onclick="setAdminOutcome(${match.id}, 'E')">E</button>
+          <button class="admin-outcome-btn ${isV}" onclick="setAdminOutcome(${match.id}, 'V')">V</button>
         </div>
       </td>
-      <td style="text-align:center; font-size:0.8rem; font-weight:600;">${statusText}</td>
     `;
     tbody.appendChild(tr);
   });
 }
 
+function setAdminOutcome(matchId, outcome) {
+  const match = fixture.find(m => m.id === matchId);
+  if (match) {
+    // Si hace click en la opción previamente seleccionada, se limpia (toggle a pendiente)
+    if (match.resultadoReal === outcome) {
+      match.resultadoReal = null;
+    } else {
+      match.resultadoReal = outcome;
+    }
+    renderAdminMatchesTable();
+  }
+}
+
 function guardarResultadosAdmin() {
-  const inputs = document.querySelectorAll(".admin-score-input");
-  const tempFixtureData = {};
+  // Guardar en almacenamiento local
+  localStorage.setItem("fixture_v2", JSON.stringify(fixture));
 
-  inputs.forEach(input => {
-    const matchId = input.getAttribute("data-match-id");
-    const team = input.getAttribute("data-team");
-    const value = input.value.trim();
-
-    if (!tempFixtureData[matchId]) {
-      tempFixtureData[matchId] = { local: null, visitante: null };
-    }
-
-    tempFixtureData[matchId][team] = value !== "" ? parseInt(value) : null;
-  });
-
-  // Guardar en la estructura global del fixture
-  fixture.forEach(match => {
-    const data = tempFixtureData[match.id];
-    if (data) {
-      // Si ambos inputs están rellenados
-      if (data.local !== null && data.visitante !== null) {
-        match.golesLocal = data.local;
-        match.golesVisitante = data.visitante;
-      } else {
-        match.golesLocal = null;
-        match.golesVisitante = null;
-      }
-    }
-  });
-
-  // Guardar fixture actualizado en almacenamiento local
-  localStorage.setItem("fixture", JSON.stringify(fixture));
-
-  // Sincronizar con Firebase si está configurado
+  // Actualizar Firebase
   if (isFirebaseActive) {
-    db.ref("fixture").set(fixture);
+    db.ref("fixture_v2").set(fixture);
+    db.ref("users_state_v2").set(usersState);
   }
 
-  // Recalcular el ranking y actualizar vistas
+  // Recalcular puntos, ranking y actualizar las tablas del torneo
   recalcularRankingYPuntos();
   renderPartidosHoy();
   renderGroups();
   
-  // Si el usuario actual está logueado, actualizar su listado de predicciones
   if (currentUser) {
     renderPredicciones();
   }
 
   closeAdminModal();
-  showToast("Resultados oficiales actualizados y ranking recalculado.");
+  showToast("Base de datos y ranking recalculado con éxito.");
 }
 
 // ==========================================
-// UTILIDADES (TOASTS, MODALS, COUNTDOWN)
+// TOASTS, MODALES, COUNTDOWN & AUXILIARES
 // ==========================================
-
 function showToast(message) {
   const toast = document.getElementById("toast");
   if (!toast) return;
@@ -905,14 +886,13 @@ function closeInstructionsModal() {
   if (modal) modal.style.display = "none";
 }
 
-// Comprobante de Predicciones del usuario actual
 function descargarComprobante() {
   if (!currentUser || currentUser.isGuest) {
-    showToast("No puedes descargar comprobante en Modo Invitado.");
+    showToast("No disponible en Modo Invitado.");
     return;
   }
 
-  const userPreds = JSON.parse(localStorage.getItem(`predictions_${currentUser.name}`)) || {};
+  const userPreds = JSON.parse(localStorage.getItem(`predictions_v2_${currentUser.name}`)) || {};
   
   let txt = `==================================================\n`;
   txt += `           COMPROBANTE DE PRONÓSTICOS\n`;
@@ -921,14 +901,18 @@ function descargarComprobante() {
   txt += `Participante: ${currentUser.name}\n`;
   txt += `Fecha de Registro: ${new Date().toLocaleString()}\n`;
   txt += `Administrador: Colona\n`;
+  txt += `Total de Partidos Pronosticados: ${fixture.length}\n`;
   txt += `--------------------------------------------------\n`;
   txt += `Tus predicciones:\n\n`;
 
   fixture.forEach(match => {
     const pred = userPreds[match.id];
-    const scoreL = pred && pred.local !== "" ? pred.local : "-";
-    const scoreV = pred && pred.visitante !== "" ? pred.visitante : "-";
-    txt += `[Grupo ${match.grupo}] ${match.local.name} ${scoreL} - ${scoreV} ${match.visitante.name}\n`;
+    let predStr = "-";
+    if (pred === 'L') predStr = `Gana ${match.local.name}`;
+    else if (pred === 'E') predStr = "Empate";
+    else if (pred === 'V') predStr = `Gana ${match.visitante.name}`;
+
+    txt += `[Grupo ${match.grupo}] ${match.local.name} vs ${match.visitante.name} -> Pronóstico: ${predStr}\n`;
   });
 
   txt += `==================================================\n`;
@@ -939,11 +923,10 @@ function descargarComprobante() {
   const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `Polla2026_${currentUser.name}.txt`;
+  a.download = `Comprobante_v2_${currentUser.name}.txt`;
   a.click();
 }
 
-// Cuenta regresiva hasta el cierre de pronósticos (Fase de grupos)
 const targetDate = new Date("June 28, 2026 17:00:00").getTime();
 
 function iniciarCountdown() {
@@ -977,19 +960,16 @@ function iniciarCountdown() {
   setInterval(tick, 1000);
 }
 
-// Banner de Notificación
 function cerrarNotif() {
   const banner = document.getElementById("notif-banner");
   if (banner) banner.style.display = "none";
   document.body.classList.remove("has-notif");
 }
 
-// Mostrar el Top 5 inicial de bienvenida para enganchar
 function abrirTop5Bienvenida() {
   const popup = document.getElementById("ranking-popup");
   if (!popup) return;
 
-  // Solo mostrar el modal de bienvenida una vez por carga de página
   setTimeout(() => {
     popup.classList.add("active");
   }, 1200);
